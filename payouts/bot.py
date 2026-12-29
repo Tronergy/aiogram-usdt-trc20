@@ -60,12 +60,15 @@ def settings_from_environment() -> Settings:
         key = PrivateKey(bytes.fromhex(os.environ["HOT_WALLET_KEY"]))
     except Exception:
         raise SystemExit("HOT_WALLET_KEY: нужен приватный ключ, 64 шестнадцатеричных знака") from None
+    try:
+        admins = tuple(int(admin) for admin in os.environ["ADMIN_IDS"].split(","))
+    except ValueError:
+        raise SystemExit("ADMIN_IDS: нужны числа через запятую") from None
     if_no_energy = os.environ.get("IF_NO_ENERGY", "wait")
     if if_no_energy not in ("wait", "burn"):
         raise SystemExit("IF_NO_ENERGY: wait или burn")
     return Settings(
-        admins=tuple(int(admin) for admin in os.environ["ADMIN_IDS"].split(",")),
-        max_payout=units("MAX_PAYOUT_USDT", "100"), max_day=units("MAX_DAY_USDT", "500"),
+        admins=admins, max_payout=units("MAX_PAYOUT_USDT", "100"), max_day=units("MAX_DAY_USDT", "500"),
         rules=Rules(if_no_energy, units("BURN_LIMIT_TRX", "0"), float(os.environ.get("ENERGY_WAIT_SECONDS", "180"))),
         db=os.environ.get("BOT_DB", "bot.db"), node=os.environ.get("TRON_NODE_URL", "https://tron-rpc.publicnode.com"),
         pause=float(os.environ.get("PAUSE_SECONDS", "5")), key=key, node_key=os.environ.get("TRONGRID_API_KEY", ""))
@@ -99,7 +102,7 @@ def handlers(store: Store, settings: Settings) -> Dispatcher:
         if store.request(request, message.from_user.id, recipient, amount, wallet) is None:
             await message.answer(f"Не хватает USDT. Баланс: {usdt(store.balance(message.from_user.id))} USDT")
 
-    @dp.message(Command("queue"), F.from_user.id.in_(settings.admins))
+    @dp.message(Command("queue"), F.chat.type == "private", F.from_user.id.in_(settings.admins))
     async def queue(message: Message):
         waiting = store.in_state("requested", "queued", "renting", "signed", "refund_check", "unknown")
         for item in waiting[:20]:

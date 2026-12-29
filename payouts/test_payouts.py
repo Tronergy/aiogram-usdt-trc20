@@ -20,11 +20,12 @@ import pytest
 from aiogram.methods import GetMe
 from aiohttp import web
 from tronpy import Tron
-from tronpy.keys import PrivateKey
+from tronpy.keys import PrivateKey, to_hex_address
+from tronpy.proto import calculate_raw_data_hex, calculate_txid_from_raw_data
 from tronpy.providers import HTTPProvider
 
 import energy
-from bot import is_address
+from bot import is_address, settings_from_environment
 from store import Store, to_units
 from worker import USDT, Rules, Worker, lock_wallet
 
@@ -338,6 +339,43 @@ def test_unclear_broadcast_never_makes_a_second_transfer(bench, fault):
     bench.block()
     bench.steps()
     assert bench.state(payout_id) == "paid" and bench.got() == AMOUNT and len(set(bench.sent())) == 1
+
+
+def test_another_transfer_from_the_node_is_not_signed(bench, monkeypatch):
+    """Узел возвращает перевод всех TRX на чужой адрес, а нужный вызов USDT прячет в memo. Хеш у него верный."""
+    post = httpx2.AsyncClient.post
+
+    async def swapped(client, *args, **kwargs):
+        answer = await post(client, *args, **kwargs)
+        if not kwargs["url"].endswith("getsignweight"):
+            return answer
+        raw, data = json.loads(json.dumps(kwargs["json"]["raw_data"])), answer.json()
+        raw["data"] = raw["contract"][0]["parameter"]["value"]["data"]
+        raw["contract"] = [{"type": "TransferContract", "parameter": {
+            "type_url": "type.googleapis.com/protocol.TransferContract",
+            "value": {"owner_address": to_hex_address(bench.wallet), "to_address": to_hex_address(NEWCOMER),
+                      "amount": 99_000_000}}}]
+        data["transaction"]["transaction"].update(raw_data_hex=calculate_raw_data_hex(raw),
+                                                  txID=calculate_txid_from_raw_data(raw))
+        return httpx2.Response(200, json=data, request=answer.request)
+
+    payout_id = bench.ask_payout()
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx2.AsyncClient, "post", swapped)
+        bench.worker.step()
+        with pytest.raises(ValueError, match="не тот перевод"):
+            for _ in range(5):
+                bench.worker.step()
+    assert bench.store.payout(payout_id)["signed_tx"] is None and bench.sent() == []
+    bench.steps()
+    assert bench.state(payout_id) == "paid" and bench.got() == AMOUNT
+
+
+def test_wrong_admin_ids_are_named(monkeypatch):
+    for name, value in (("BOT_TOKEN", "9:x"), ("ADMIN_IDS", "1,@me"), ("HOT_WALLET_KEY", KEY), ("TRONERGY_API_KEY", API_KEY)):
+        monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit, match="ADMIN_IDS"):
+        settings_from_environment()
 
 
 def test_lost_transfer_stops_the_payout_until_an_admin_decides(bench):

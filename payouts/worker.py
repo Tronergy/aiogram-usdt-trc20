@@ -3,7 +3,6 @@
 Новый перевод создаётся только из состояний queued и renting. Подписанный перевод бот может лишь отправить ещё раз
 тем же самым, с тем же хешем, поэтому дважды сеть его не проведёт.
 """
-import hashlib
 import json
 import logging
 import sqlite3
@@ -14,11 +13,13 @@ from typing import Callable
 from tronpy import Tron
 from tronpy.exceptions import TransactionNotFound, TvmError
 from tronpy.keys import PrivateKey, to_hex_address
+from tronpy.proto import calculate_raw_data_hex, calculate_txid_from_raw_data
 
 from energy import MINIMUM, Rental
 from store import Store, usdt
 
 USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
+TRANSFER = "a9059cbb"  # transfer(address,uint256)
 TRANSFER_BYTES = 345
 # Публичные узлы отстают друг от друга на минуты, поэтому «перевода нет» верно только с этим запасом.
 EXPIRY_MARGIN_MS = 15 * 60_000
@@ -114,8 +115,13 @@ class Worker:
     def sign(self, payout: sqlite3.Row, call: str, fee_limit: int) -> None:
         transaction = (self.tron.get_contract(USDT).functions.transfer(payout["recipient"], payout["units"])
                        .with_owner(self.wallet).fee_limit(fee_limit).build())
-        raw = transaction.raw_data_hex
-        if hashlib.sha256(bytes.fromhex(raw)).hexdigest() != transaction.txid or call not in raw:
+        # Байты и хеш прислал узел. Считаем их сами, иначе чужой узел мог бы дать на подпись другой перевод.
+        raw = transaction.to_json()["raw_data"]
+        expected = {"owner_address": to_hex_address(self.wallet), "contract_address": to_hex_address(USDT),
+                    "data": TRANSFER + call, "call_value": 0, "call_token_value": 0, "token_id": 0}
+        if (raw["contract"][0]["parameter"]["value"] != expected
+                or transaction.raw_data_hex != calculate_raw_data_hex(raw)
+                or transaction.txid != calculate_txid_from_raw_data(raw)):
             raise ValueError("Узел вернул не тот перевод, подписывать его нельзя")
         signed = transaction.sign(self.key).to_json()
         if self.store.move(payout, ("queued", "renting"), "signed", txid=signed["txID"], signed_tx=json.dumps(signed),
