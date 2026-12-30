@@ -22,3 +22,5 @@ It runs on TRON mainnet and moves real funds. Start with small limits. The balan
 The bot does no identity check and no AML check, and it does not answer whether you need a licence. The tests need no network, no Telegram and no money: see [Тесты](README.md#тесты). We have not run it with the real Telegram or with real money.
 
 Made by [Tronergy](https://tronergy.io), a TRON energy rental service. To use another energy provider, replace the function `rent` in [energy.py](payouts/energy.py). MIT licence.
+
+Only need payouts, as one container with a volume for the database? Use [usdt-trc20-payout-bot](https://github.com/Tronergy/usdt-trc20-payout-bot).
